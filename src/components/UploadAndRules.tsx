@@ -1,72 +1,82 @@
-import type { InputHTMLAttributes } from 'react';
-import { useRef } from 'react';
-import { DEFAULT_APP_TITLE } from '../config';
-import type { RegexRule, SorterItem } from '../types';
-import { formatLabel, RULE_PRESETS } from '../utils/labelFormatter';
+import type { DragEvent, InputHTMLAttributes } from 'react';
+import { useRef, useState } from 'react';
+import type { RegexRule, SorterItem, SortOptions } from '../types';
+import { extractFilesFromDataTransfer } from '../utils/folderUpload';
+import { formatLabel } from '../utils/labelFormatter';
 
 interface UploadAndRulesProps {
   items: SorterItem[];
   rule: RegexRule;
-  regexError: string | null;
-  onFilesSelected: (files: FileList | null) => void;
-  onRuleChange: (nextRule: RegexRule) => void;
-  onReapplyRuleToAll: () => void;
+  options: SortOptions;
+  onUploadFiles: (files: File[], droppedFolderName: string | null) => void;
+  onOpenSettings: () => void;
   onItemLabelChange: (id: string, label: string) => void;
   onRemoveItem: (id: string) => void;
   onClearAll: () => void;
   onStartSorting: () => void;
-  title: string;
-  onTitleChange: (nextTitle: string) => void;
 }
 
 export default function UploadAndRules({
   items,
   rule,
-  regexError,
-  onFilesSelected,
-  onRuleChange,
-  onReapplyRuleToAll,
+  options,
+  onUploadFiles,
+  onOpenSettings,
   onItemLabelChange,
   onRemoveItem,
   onClearAll,
   onStartSorting,
-  title,
-  onTitleChange,
 }: UploadAndRulesProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   const sampleSource = items[0]?.fileName ?? 'Tamamo-cross.png';
-  const samplePreview = formatLabel(sampleSource, rule);
+  const sampleLabel = formatLabel(sampleSource, rule).label;
+
+  function handleDragOver(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragging(false);
+    }
+  }
+
+  async function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragging(false);
+    const { files, folderName } = await extractFilesFromDataTransfer(e.dataTransfer);
+    if (files.length > 0) {
+      onUploadFiles(files, folderName);
+    }
+  }
 
   return (
     <div className="space-y-6">
-      {/* Title Card */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6">
-        <div className="space-y-1">
-          <label htmlFor="sorter-title" className="text-lg font-semibold text-white">
-            Sorter Title
-          </label>
-          <p className="text-sm text-slate-400">
-            Updates the header, browser tab, results heading, and exported filenames.
-          </p>
-          <input
-            id="sorter-title"
-            type="text"
-            value={title}
-            onChange={(e) => onTitleChange(e.target.value)}
-            placeholder={DEFAULT_APP_TITLE}
-            className="mt-2 w-full max-w-md rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
-          />
-        </div>
-      </section>
-      {/* Upload Card */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6">
+      {/* Upload Dropzone */}
+      <section
+        aria-label="Upload dropzone"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`rounded-xl border-2 border-dashed p-6 transition ${
+          isDragging ? 'border-indigo-500 bg-indigo-950/70' : 'border-slate-700 bg-slate-900/70'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white">1. Upload Images</h2>
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold text-white">
+              {isDragging ? 'Drop your folder or images here!' : '1. Upload or Drop Images'}
+            </h2>
             <p className="text-sm text-slate-400">
-              Select a folder (or individual image files). Everything stays locally in your browser.
+              Drag &amp; drop a folder or images, or use the buttons. Optional{' '}
+              <code className="text-slate-300">title.txt</code> or{' '}
+              <code className="text-slate-300">sorter.json</code> inside a folder loads
+              automatically.
             </p>
           </div>
 
@@ -79,7 +89,9 @@ export default function UploadAndRules({
               className="hidden"
               {...({ webkitdirectory: '', directory: '' } as InputHTMLAttributes<HTMLInputElement>)}
               onChange={(e) => {
-                onFilesSelected(e.target.files);
+                if (e.target.files) {
+                  onUploadFiles(Array.from(e.target.files), null);
+                }
                 e.target.value = '';
               }}
             />
@@ -90,7 +102,9 @@ export default function UploadAndRules({
               accept="image/*"
               className="hidden"
               onChange={(e) => {
-                onFilesSelected(e.target.files);
+                if (e.target.files) {
+                  onUploadFiles(Array.from(e.target.files), null);
+                }
                 e.target.value = '';
               }}
             />
@@ -121,115 +135,33 @@ export default function UploadAndRules({
         </div>
       </section>
 
-      {/* Regex Rule Card */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-semibold text-white">2. Label Rename Rule (Regex)</h2>
-            <p className="text-sm text-slate-400">
-              Turn raw filenames into clean labels automatically.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onReapplyRuleToAll}
-            disabled={items.length === 0}
-            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-          >
-            Re-apply to All (Overwrite Manual Edits)
-          </button>
+      {/* Compact Settings Summary */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/70 px-5 py-3.5">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+          <span className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1">
+            Rule preview: <strong className="text-emerald-400">{sampleLabel}</strong>
+          </span>
+          <span className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1">
+            Ties: <strong>{options.allowTies ? 'Allowed' : 'Strict (Off)'}</strong>
+          </span>
+          <span className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1">
+            Images: <strong className="capitalize">{options.imageFit}</strong>
+          </span>
         </div>
 
-        {/* Presets */}
-        <div className="flex flex-wrap gap-2">
-          {RULE_PRESETS.map((preset) => (
-            <button
-              key={preset.name}
-              type="button"
-              onClick={() => onRuleChange(preset.rule)}
-              className="rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-xs text-slate-200 hover:border-indigo-500 hover:text-white cursor-pointer"
-            >
-              {preset.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-300">Regex Pattern (Find)</span>
-            <input
-              type="text"
-              value={rule.pattern}
-              onChange={(e) => onRuleChange({ ...rule, pattern: e.target.value })}
-              placeholder="e.g. [-_]+"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-300">Replacement</span>
-            <input
-              type="text"
-              value={rule.replacement}
-              onChange={(e) => onRuleChange({ ...rule, replacement: e.target.value })}
-              placeholder="Space or empty"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-300">Flags</span>
-            <input
-              type="text"
-              value={rule.flags}
-              onChange={(e) => onRuleChange({ ...rule, flags: e.target.value })}
-              placeholder="g"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-6">
-          <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={rule.stripExtension}
-              onChange={(e) => onRuleChange({ ...rule, stripExtension: e.target.checked })}
-              className="h-4 w-4 rounded accent-indigo-500"
-            />
-            Strip file extension (.png, .jpg…)
-          </label>
-
-          <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={rule.titleCase}
-              onChange={(e) => onRuleChange({ ...rule, titleCase: e.target.checked })}
-              className="h-4 w-4 rounded accent-indigo-500"
-            />
-            Convert to Title Case
-          </label>
-        </div>
-
-        {regexError && (
-          <p className="rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-2 text-xs text-rose-300">
-            Regex error: {regexError}
-          </p>
-        )}
-
-        <div className="rounded-lg border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-sm">
-          <span className="text-slate-400">Preview: </span>
-          <code className="text-slate-300">{sampleSource}</code>
-          <span className="mx-2 text-slate-500">→</span>
-          <span className="font-semibold text-emerald-400">{samplePreview.label}</span>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-700 cursor-pointer"
+        >
+          ⚙ Title, Regex &amp; Options
+        </button>
       </section>
 
       {/* Preview List & Start */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-lg font-semibold text-white">3. Review Items ({items.length})</h2>
+          <h2 className="text-lg font-semibold text-white">2. Review Items ({items.length})</h2>
 
           <button
             type="button"
@@ -243,10 +175,10 @@ export default function UploadAndRules({
 
         {items.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-700 py-10 text-center text-sm text-slate-400">
-            No images loaded yet. Upload a folder to begin.
+            No images loaded yet. Drop or upload a folder to begin.
           </p>
         ) : (
-          <div className="grid max-h-[420px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid max-h-[460px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
             {items.map((item) => (
               <div
                 key={item.id}
@@ -255,7 +187,9 @@ export default function UploadAndRules({
                 <img
                   src={item.imageUrl}
                   alt={item.label}
-                  className="h-12 w-12 shrink-0 rounded object-cover"
+                  className={`h-12 w-12 shrink-0 rounded bg-slate-900 ${
+                    options.imageFit === 'cover' ? 'object-cover' : 'object-contain'
+                  }`}
                 />
                 <div className="min-w-0 flex-1 space-y-1">
                   <input

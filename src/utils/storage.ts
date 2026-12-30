@@ -1,4 +1,4 @@
-import type { RegexRule, SortState } from '../types';
+import type { RegexRule, SortOptions, SortState } from '../types';
 
 export type AppPhase = 'setup' | 'sorting' | 'results';
 
@@ -11,6 +11,7 @@ export interface StoredItemMeta {
 
 export interface StoredSessionMeta {
   title?: string;
+  options?: SortOptions;
   phase: AppPhase;
   rule: RegexRule;
   items: StoredItemMeta[];

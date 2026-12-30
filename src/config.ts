@@ -1,5 +1,5 @@
 export const DEFAULT_APP_TITLE = 'Sorter-clone';
-export const DEFAULT_APP_SUBTITLE = 'Client-side favorite sorter · Tie & 5-step Undo';
+export const DEFAULT_APP_SUBTITLE = 'Client-side sorter';
 
 export function slugifyTitle(title: string): string {
   const slug = title

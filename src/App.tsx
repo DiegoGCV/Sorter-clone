@@ -1,13 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import MatchupArena from './components/MatchupArena';
 import ResultsTable from './components/ResultsTable';
+import SettingsModal from './components/SettingsModal';
+import ThemePicker from './components/ThemePicker';
 import UploadAndRules from './components/UploadAndRules';
 import { DEFAULT_APP_SUBTITLE, DEFAULT_APP_TITLE } from './config';
-import type { RegexRule, SortChoice, SorterItem, SortState } from './types';
+import type { ThemeId } from './themes';
+import { getThemeById, loadSavedThemeId, saveThemeId } from './themes';
+import type {
+  CustomRulePreset,
+  ImageFit,
+  RegexRule,
+  SortChoice,
+  SorterItem,
+  SortOptions,
+  SortState,
+} from './types';
+import { loadCustomPresets, saveCustomPresets } from './utils/customPresets';
+import { parseUploadBundle } from './utils/folderUpload';
 import { DEFAULT_RULE, formatLabel } from './utils/labelFormatter';
 import {
   applyChoice,
   createInitialSortState,
+  excludeItemFromState,
   getCurrentGroupSizes,
   getCurrentPair,
   getProgressPercent,
@@ -23,29 +38,46 @@ import {
   saveSessionMeta,
 } from './utils/storage';
 
-const IMAGE_EXTENSION_REGEX = /\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i;
-
-function isImageFile(file: File): boolean {
-  return file.type.startsWith('image/') || IMAGE_EXTENSION_REGEX.test(file.name);
-}
+const DEFAULT_OPTIONS: SortOptions = {
+  allowTies: true,
+  imageFit: 'contain',
+};
 
 export default function App() {
   const [isHydrated, setIsHydrated] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
 
-  const [phase, setPhase] = useState<AppPhase>('setup');
   const [title, setTitle] = useState<string>(DEFAULT_APP_TITLE);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  const [themeId, setThemeId] = useState<ThemeId>(() => loadSavedThemeId());
+  const activeTheme = useMemo(() => getThemeById(themeId), [themeId]);
+
+  const [phase, setPhase] = useState<AppPhase>('setup');
+  const [items, setItems] = useState<SorterItem[]>([]);
+  const [rule, setRule] = useState<RegexRule>(DEFAULT_RULE);
+  const [options, setOptions] = useState<SortOptions>(DEFAULT_OPTIONS);
+  const [customPresets, setCustomPresets] = useState<CustomRulePreset[]>(() => loadCustomPresets());
+  const [regexError, setRegexError] = useState<string | null>(null);
+  const [sortState, setSortState] = useState<SortState | null>(null);
+  const [history, setHistory] = useState<SortState[]>([]);
+
   const displayTitle = title.trim() || DEFAULT_APP_TITLE;
 
   useEffect(() => {
     document.title = displayTitle;
   }, [displayTitle]);
-  const [items, setItems] = useState<SorterItem[]>([]);
-  const [rule, setRule] = useState<RegexRule>(DEFAULT_RULE);
-  const [regexError, setRegexError] = useState<string | null>(null);
-  const [sortState, setSortState] = useState<SortState | null>(null);
-  const [history, setHistory] = useState<SortState[]>([]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeId;
+    saveThemeId(themeId);
+  }, [themeId]);
+
+  useEffect(() => {
+    saveCustomPresets(customPresets);
+  }, [customPresets]);
 
   // Restore saved session from IndexedDB once on mount
   useEffect(() => {
@@ -64,10 +96,7 @@ export default function App() {
           if (!blob) continue;
           const imageUrl = URL.createObjectURL(blob);
           createdUrls.push(imageUrl);
-          restoredItems.push({
-            ...metaItem,
-            imageUrl,
-          });
+          restoredItems.push({ ...metaItem, imageUrl });
         }
 
         if (cancelled) {
@@ -82,12 +111,15 @@ export default function App() {
         if (session.meta.title?.trim()) {
           setTitle(session.meta.title);
         }
+        if (session.meta.options) {
+          setOptions(session.meta.options);
+        }
+
         setItems(restoredItems);
         setRule(session.meta.rule);
         setRegexError(formatLabel('Tamamo-cross.png', session.meta.rule).error);
         setLastSavedAt(session.meta.savedAt);
 
-        // Only restore sorting/results phase if all items still have valid blobs
         const hasAllItems = restoredItems.length === session.meta.items.length;
         if (hasAllItems && session.meta.sortState) {
           setSortState(session.meta.sortState);
@@ -125,6 +157,7 @@ export default function App() {
     const now = Date.now();
     saveSessionMeta({
       title,
+      options,
       phase,
       rule,
       items: items.map(({ id, fileName, label, isManuallyEdited }) => ({
@@ -144,7 +177,7 @@ export default function App() {
       .catch(() => {
         setStorageWarning('Could not save session locally (storage may be full or blocked).');
       });
-  }, [isHydrated, phase, rule, items, sortState, history, title]);
+  }, [isHydrated, title, options, phase, rule, items, sortState, history]);
 
   const itemsById = useMemo(() => {
     const map = new Map<string, SorterItem>();
@@ -154,19 +187,34 @@ export default function App() {
     return map;
   }, [items]);
 
-  const handleFilesSelected = useCallback(
-    (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
+  const handleUploadFiles = useCallback(
+    async (files: File[], droppedFolderName: string | null) => {
+      if (files.length === 0) return;
 
-      const imageFiles = Array.from(fileList)
-        .filter(isImageFile)
-        .sort((a, b) => a.name.localeCompare(b.name));
+      const bundle = await parseUploadBundle(files, droppedFolderName);
+      const effectiveRule: RegexRule = bundle.detectedRule
+        ? { ...rule, ...bundle.detectedRule }
+        : rule;
+
+      if (bundle.detectedRule) {
+        setRule(effectiveRule);
+        setRegexError(formatLabel('Tamamo-cross.png', effectiveRule).error);
+      }
+
+      if (
+        bundle.detectedTitle &&
+        (items.length === 0 || title.trim() === '' || title === DEFAULT_APP_TITLE)
+      ) {
+        setTitle(bundle.detectedTitle);
+      }
+
+      if (bundle.imageFiles.length === 0) return;
 
       const blobEntries: Array<{ id: string; blob: Blob }> = [];
-      const newItems: SorterItem[] = imageFiles.map((file) => {
+      const newItems: SorterItem[] = bundle.imageFiles.map((file) => {
         const id = crypto.randomUUID();
         blobEntries.push({ id, blob: file });
-        const formatted = formatLabel(file.name, rule);
+        const formatted = formatLabel(file.name, effectiveRule);
         return {
           id,
           fileName: file.name,
@@ -176,14 +224,13 @@ export default function App() {
         };
       });
 
-      // Persist image blobs first, then update state (auto-save writes metadata)
       saveBlobs(blobEntries).catch(() => {
         setStorageWarning('Images loaded, but could not persist them locally (storage full?).');
       });
 
       setItems((prev) => [...prev, ...newItems]);
     },
-    [rule],
+    [rule, items.length, title],
   );
 
   const handleRuleChange = useCallback((nextRule: RegexRule) => {
@@ -218,6 +265,21 @@ export default function App() {
     );
   }, [rule]);
 
+  const handleSaveCustomPreset = useCallback((name: string, ruleToSave: RegexRule) => {
+    setCustomPresets((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), name, rule: { ...ruleToSave } },
+    ]);
+  }, []);
+
+  const handleDeleteCustomPreset = useCallback((id: string) => {
+    setCustomPresets((prev) => prev.filter((preset) => preset.id !== id));
+  }, []);
+
+  const handleImageFitChange = useCallback((imageFit: ImageFit) => {
+    setOptions((prev) => ({ ...prev, imageFit }));
+  }, []);
+
   const handleItemLabelChange = useCallback((id: string, label: string) => {
     setItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, label, isManuallyEdited: true } : item)),
@@ -225,15 +287,11 @@ export default function App() {
   }, []);
 
   const handleRemoveItem = useCallback((id: string) => {
-    deleteBlob(id).catch(() => {
-      // Non-fatal: metadata will still exclude the deleted item
-    });
+    deleteBlob(id).catch(() => {});
 
     setItems((prev) => {
       const target = prev.find((item) => item.id === id);
-      if (target) {
-        URL.revokeObjectURL(target.imageUrl);
-      }
+      if (target) URL.revokeObjectURL(target.imageUrl);
       const next = prev.filter((item) => item.id !== id);
       if (next.length === 0) {
         clearSavedSession().catch(() => {});
@@ -242,7 +300,31 @@ export default function App() {
       }
       return next;
     });
+
+    setSortState((prev) => (prev ? excludeItemFromState(prev, id) : null));
+    setHistory([]);
   }, []);
+
+  const handleExcludeDuringSort = useCallback(
+    (id: string) => {
+      deleteBlob(id).catch(() => {});
+
+      setItems((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target) URL.revokeObjectURL(target.imageUrl);
+        return prev.filter((item) => item.id !== id);
+      });
+
+      if (!sortState) return;
+      const nextSort = excludeItemFromState(sortState, id);
+      setSortState(nextSort);
+      setHistory([]);
+      if (nextSort.isDone) {
+        setPhase('results');
+      }
+    },
+    [sortState],
+  );
 
   const handleClearAll = useCallback(() => {
     clearSavedSession().catch(() => {
@@ -255,11 +337,11 @@ export default function App() {
       }
       return [];
     });
+    setTitle(DEFAULT_APP_TITLE);
     setSortState(null);
     setHistory([]);
     setLastSavedAt(null);
     setPhase('setup');
-    setTitle(DEFAULT_APP_TITLE);
   }, []);
 
   const handleStartSorting = useCallback(() => {
@@ -308,12 +390,36 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <header className="mb-8 flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-800 pb-4">
-          <div className="flex items-baseline gap-3">
-            <h1 className="text-2xl font-bold tracking-tight text-white">{displayTitle}</h1>
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className="flex flex-wrap items-baseline gap-3">
+            {isEditingTitle ? (
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={() => setIsEditingTitle(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    setIsEditingTitle(false);
+                  }
+                }}
+                ref={(input) => input?.focus()}
+                aria-label="Edit sorter title"
+                className="rounded-lg border border-indigo-500 bg-slate-900 px-2.5 py-0.5 text-2xl font-bold tracking-tight text-white focus:outline-none"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsEditingTitle(true)}
+                title="Click to rename"
+                className="text-left text-2xl font-bold tracking-tight text-white hover:text-indigo-400 cursor-pointer"
+              >
+                {displayTitle}
+              </button>
+            )}
             {lastSavedAt && (
               <span className="text-xs text-emerald-400/90">
-                Saved locally ·{' '}
+                Saved ·{' '}
                 {new Date(lastSavedAt).toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',
@@ -322,8 +428,9 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span>{DEFAULT_APP_SUBTITLE}</span>
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
+            <span className="hidden lg:inline">{DEFAULT_APP_SUBTITLE}</span>
+
             {sortState && phase === 'setup' && items.length >= 2 && !sortState.isDone && (
               <button
                 type="button"
@@ -333,6 +440,16 @@ export default function App() {
                 Resume Sort ({getProgressPercent(sortState)}%)
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="rounded-full border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-500 cursor-pointer"
+            >
+              ⚙ Settings
+            </button>
+
+            <ThemePicker themeId={themeId} onChange={setThemeId} />
           </div>
         </header>
 
@@ -344,14 +461,11 @@ export default function App() {
 
         {phase === 'setup' && (
           <UploadAndRules
-            title={title}
             items={items}
             rule={rule}
-            regexError={regexError}
-            onTitleChange={setTitle}
-            onFilesSelected={handleFilesSelected}
-            onRuleChange={handleRuleChange}
-            onReapplyRuleToAll={handleReapplyRuleToAll}
+            options={options}
+            onUploadFiles={handleUploadFiles}
+            onOpenSettings={() => setIsSettingsOpen(true)}
             onItemLabelChange={handleItemLabelChange}
             onRemoveItem={handleRemoveItem}
             onClearAll={handleClearAll}
@@ -369,7 +483,11 @@ export default function App() {
             comparisonsDone={sortState.comparisonsDone}
             undoCount={history.length}
             maxUndo={MAX_UNDO}
+            allowTies={options.allowTies}
+            imageFit={options.imageFit}
+            onImageFitChange={handleImageFitChange}
             onChoose={handleChoose}
+            onExclude={handleExcludeDuringSort}
             onUndo={handleUndo}
             onBackToSetup={() => setPhase('setup')}
           />
@@ -378,13 +496,34 @@ export default function App() {
         {phase === 'results' && (
           <ResultsTable
             title={displayTitle}
+            exportBg={activeTheme.exportBg}
+            imageFit={options.imageFit}
             entries={rankedEntries}
             itemsById={itemsById}
+            onImageFitChange={handleImageFitChange}
             onSortAgain={handleStartSorting}
             onBackToSetup={() => setPhase('setup')}
           />
         )}
       </div>
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        title={title}
+        rule={rule}
+        regexError={regexError}
+        options={options}
+        sampleFileName={items[0]?.fileName ?? 'Tamamo-cross.png'}
+        hasItems={items.length > 0}
+        customPresets={customPresets}
+        onClose={() => setIsSettingsOpen(false)}
+        onTitleChange={setTitle}
+        onRuleChange={handleRuleChange}
+        onOptionsChange={setOptions}
+        onReapplyRuleToAll={handleReapplyRuleToAll}
+        onSaveCustomPreset={handleSaveCustomPreset}
+        onDeleteCustomPreset={handleDeleteCustomPreset}
+      />
     </div>
   );
 }

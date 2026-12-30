@@ -14,6 +14,19 @@ export interface RegexRule {
   titleCase: boolean;
 }
 
+export interface CustomRulePreset {
+  id: string;
+  name: string;
+  rule: RegexRule;
+}
+
+export type ImageFit = 'contain' | 'cover';
+
+export interface SortOptions {
+  allowTies: boolean;
+  imageFit: ImageFit;
+}
+
 // Each rank bucket holds 1 or more item IDs (multiple IDs = tied)
 export type RankGroup = string[];
 
@@ -35,4 +48,10 @@ export type SortChoice = 'left' | 'right' | 'tie';
 export interface RankedEntry {
   position: number;
   itemId: string;
+}
+
+export interface PreviousRankingData {
+  sourceName: string;
+  byFileName: Map<string, number>;
+  byLabel: Map<string, number>;
 }
