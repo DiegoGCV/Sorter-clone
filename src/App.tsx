@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ListSwitcherModal from './components/ListSwitcherModal';
 import MatchupArena from './components/MatchupArena';
 import ResultsTable from './components/ResultsTable';
 import SettingsModal from './components/SettingsModal';
@@ -29,13 +30,15 @@ import {
   getRankedEntries,
   MAX_UNDO,
 } from './utils/mergeSorter';
-import type { AppPhase } from './utils/storage';
+import type { AppPhase, LoadedSession, SlotSummary } from './utils/storage';
 import {
-  clearSavedSession,
+  bootstrapStorage,
   deleteBlob,
-  loadSession,
+  deleteSlotSession,
+  loadSlotSession,
   saveBlobs,
-  saveSessionMeta,
+  saveSlotSession,
+  setActiveSlot,
 } from './utils/storage';
 
 const DEFAULT_OPTIONS: SortOptions = {
@@ -43,10 +46,21 @@ const DEFAULT_OPTIONS: SortOptions = {
   imageFit: 'contain',
 };
 
+function revokeItemUrls(items: SorterItem[]) {
+  for (const item of items) {
+    URL.revokeObjectURL(item.imageUrl);
+  }
+}
+
 export default function App() {
   const [isHydrated, setIsHydrated] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+
+  const [slots, setSlots] = useState<SlotSummary[]>([]);
+  const [activeSlotId, setActiveSlotId] = useState<string>(() => crypto.randomUUID());
+  const [isListsOpen, setIsListsOpen] = useState(false);
+  const isSwitchingRef = useRef(false);
 
   const [title, setTitle] = useState<string>(DEFAULT_APP_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -66,6 +80,72 @@ export default function App() {
 
   const displayTitle = title.trim() || DEFAULT_APP_TITLE;
 
+  const applyLoadedSession = useCallback(
+    (slotId: string, session: LoadedSession, isCancelled?: () => boolean): boolean => {
+      const restoredItems: SorterItem[] = [];
+      const createdUrls: string[] = [];
+
+      for (const metaItem of session.meta.items) {
+        const blob = session.blobsById.get(metaItem.id);
+        if (!blob) continue;
+        const imageUrl = URL.createObjectURL(blob);
+        createdUrls.push(imageUrl);
+        restoredItems.push({ ...metaItem, imageUrl });
+      }
+
+      if (isCancelled?.()) {
+        for (const url of createdUrls) {
+          URL.revokeObjectURL(url);
+        }
+        return false;
+      }
+
+      if (restoredItems.length === 0) {
+        return false;
+      }
+
+      setActiveSlotId(slotId);
+      setTitle(session.meta.title?.trim() || DEFAULT_APP_TITLE);
+      setOptions(session.meta.options ?? DEFAULT_OPTIONS);
+      setItems((prev) => {
+        revokeItemUrls(prev);
+        return restoredItems;
+      });
+      setRule(session.meta.rule);
+      setRegexError(formatLabel('Tamamo-cross.png', session.meta.rule).error);
+      setLastSavedAt(session.meta.savedAt);
+
+      const hasAllItems = restoredItems.length === session.meta.items.length;
+      if (hasAllItems && session.meta.sortState) {
+        setSortState(session.meta.sortState);
+        setHistory(session.meta.history.slice(-MAX_UNDO));
+        setPhase(session.meta.phase);
+      } else {
+        setSortState(null);
+        setHistory([]);
+        setPhase('setup');
+      }
+      return true;
+    },
+    [],
+  );
+
+  const resetToEmptySlot = useCallback((nextSlotId: string) => {
+    setActiveSlotId(nextSlotId);
+    setItems((prev) => {
+      revokeItemUrls(prev);
+      return [];
+    });
+    setTitle(DEFAULT_APP_TITLE);
+    setRule(DEFAULT_RULE);
+    setRegexError(null);
+    setOptions(DEFAULT_OPTIONS);
+    setSortState(null);
+    setHistory([]);
+    setLastSavedAt(null);
+    setPhase('setup');
+  }, []);
+
   useEffect(() => {
     document.title = displayTitle;
   }, [displayTitle]);
@@ -79,54 +159,18 @@ export default function App() {
     saveCustomPresets(customPresets);
   }, [customPresets]);
 
-  // Restore saved session from IndexedDB once on mount
+  // Bootstrap multi-list IndexedDB once on mount (migrating legacy single session cleanly)
   useEffect(() => {
     let cancelled = false;
 
     async function hydrate() {
       try {
-        const session = await loadSession();
-        if (!session) return;
+        const boot = await bootstrapStorage();
+        if (cancelled) return;
 
-        const restoredItems: SorterItem[] = [];
-        const createdUrls: string[] = [];
-
-        for (const metaItem of session.meta.items) {
-          const blob = session.blobsById.get(metaItem.id);
-          if (!blob) continue;
-          const imageUrl = URL.createObjectURL(blob);
-          createdUrls.push(imageUrl);
-          restoredItems.push({ ...metaItem, imageUrl });
-        }
-
-        if (cancelled) {
-          for (const url of createdUrls) {
-            URL.revokeObjectURL(url);
-          }
-          return;
-        }
-
-        if (restoredItems.length === 0) return;
-
-        if (session.meta.title?.trim()) {
-          setTitle(session.meta.title);
-        }
-        if (session.meta.options) {
-          setOptions(session.meta.options);
-        }
-
-        setItems(restoredItems);
-        setRule(session.meta.rule);
-        setRegexError(formatLabel('Tamamo-cross.png', session.meta.rule).error);
-        setLastSavedAt(session.meta.savedAt);
-
-        const hasAllItems = restoredItems.length === session.meta.items.length;
-        if (hasAllItems && session.meta.sortState) {
-          setSortState(session.meta.sortState);
-          setHistory(session.meta.history.slice(-MAX_UNDO));
-          setPhase(session.meta.phase);
-        } else {
-          setPhase('setup');
+        setSlots(boot.slots);
+        if (boot.activeSlotId && boot.activeSession) {
+          applyLoadedSession(boot.activeSlotId, boot.activeSession, () => cancelled);
         }
       } catch {
         if (!cancelled) {
@@ -143,11 +187,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyLoadedSession]);
 
-  // Auto-save lightweight metadata (never re-writes image blobs)
+  // Auto-save active slot metadata (never re-writes image blobs)
   useEffect(() => {
-    if (!isHydrated) return;
+    if (!isHydrated || isSwitchingRef.current) return;
 
     if (items.length === 0) {
       setLastSavedAt(null);
@@ -155,7 +199,7 @@ export default function App() {
     }
 
     const now = Date.now();
-    saveSessionMeta({
+    saveSlotSession(activeSlotId, {
       title,
       options,
       phase,
@@ -170,14 +214,15 @@ export default function App() {
       history,
       savedAt: now,
     })
-      .then(() => {
+      .then((nextSlots) => {
+        setSlots(nextSlots);
         setLastSavedAt(now);
         setStorageWarning(null);
       })
       .catch(() => {
         setStorageWarning('Could not save session locally (storage may be full or blocked).');
       });
-  }, [isHydrated, title, options, phase, rule, items, sortState, history]);
+  }, [isHydrated, activeSlotId, title, options, phase, rule, items, sortState, history]);
 
   const itemsById = useMemo(() => {
     const map = new Map<string, SorterItem>();
@@ -186,6 +231,70 @@ export default function App() {
     }
     return map;
   }, [items]);
+
+  const handleSelectSlot = useCallback(
+    async (slotId: string) => {
+      if (slotId === activeSlotId) {
+        setIsListsOpen(false);
+        return;
+      }
+
+      isSwitchingRef.current = true;
+      try {
+        const session = await loadSlotSession(slotId);
+        await setActiveSlot(slotId);
+        if (session) {
+          applyLoadedSession(slotId, session);
+        } else {
+          resetToEmptySlot(slotId);
+        }
+        setIsListsOpen(false);
+      } catch {
+        setStorageWarning('Failed to load the selected list.');
+      } finally {
+        isSwitchingRef.current = false;
+      }
+    },
+    [activeSlotId, applyLoadedSession, resetToEmptySlot],
+  );
+
+  const handleCreateNewSlot = useCallback(() => {
+    isSwitchingRef.current = true;
+    resetToEmptySlot(crypto.randomUUID());
+    setIsListsOpen(false);
+    queueMicrotask(() => {
+      isSwitchingRef.current = false;
+    });
+  }, [resetToEmptySlot]);
+
+  const handleDeleteSlot = useCallback(
+    async (slotId: string) => {
+      isSwitchingRef.current = true;
+      try {
+        const nextSlots = await deleteSlotSession(slotId);
+        setSlots(nextSlots);
+
+        if (slotId === activeSlotId) {
+          if (nextSlots.length > 0) {
+            const fallbackId = nextSlots[0].id;
+            const session = await loadSlotSession(fallbackId);
+            if (session) {
+              applyLoadedSession(fallbackId, session);
+            } else {
+              resetToEmptySlot(fallbackId);
+            }
+          } else {
+            resetToEmptySlot(crypto.randomUUID());
+          }
+        }
+      } catch {
+        setStorageWarning('Could not delete the saved list.');
+      } finally {
+        isSwitchingRef.current = false;
+      }
+    },
+    [activeSlotId, applyLoadedSession, resetToEmptySlot],
+  );
 
   const handleUploadFiles = useCallback(
     async (files: File[], droppedFolderName: string | null) => {
@@ -286,24 +395,29 @@ export default function App() {
     );
   }, []);
 
-  const handleRemoveItem = useCallback((id: string) => {
-    deleteBlob(id).catch(() => {});
+  const handleRemoveItem = useCallback(
+    (id: string) => {
+      deleteBlob(id).catch(() => {});
 
-    setItems((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target) URL.revokeObjectURL(target.imageUrl);
-      const next = prev.filter((item) => item.id !== id);
-      if (next.length === 0) {
-        clearSavedSession().catch(() => {});
-        setSortState(null);
-        setHistory([]);
-      }
-      return next;
-    });
+      setItems((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target) URL.revokeObjectURL(target.imageUrl);
+        const next = prev.filter((item) => item.id !== id);
+        if (next.length === 0) {
+          deleteSlotSession(activeSlotId)
+            .then((nextSlots) => setSlots(nextSlots))
+            .catch(() => {});
+          setSortState(null);
+          setHistory([]);
+        }
+        return next;
+      });
 
-    setSortState((prev) => (prev ? excludeItemFromState(prev, id) : null));
-    setHistory([]);
-  }, []);
+      setSortState((prev) => (prev ? excludeItemFromState(prev, id) : null));
+      setHistory([]);
+    },
+    [activeSlotId],
+  );
 
   const handleExcludeDuringSort = useCallback(
     (id: string) => {
@@ -326,23 +440,9 @@ export default function App() {
     [sortState],
   );
 
-  const handleClearAll = useCallback(() => {
-    clearSavedSession().catch(() => {
-      setStorageWarning('Could not clear saved local storage.');
-    });
-
-    setItems((prev) => {
-      for (const item of prev) {
-        URL.revokeObjectURL(item.imageUrl);
-      }
-      return [];
-    });
-    setTitle(DEFAULT_APP_TITLE);
-    setSortState(null);
-    setHistory([]);
-    setLastSavedAt(null);
-    setPhase('setup');
-  }, []);
+  const handleClearAll = useCallback(async () => {
+    await handleDeleteSlot(activeSlotId);
+  }, [activeSlotId, handleDeleteSlot]);
 
   const handleStartSorting = useCallback(() => {
     if (items.length < 2) return;
@@ -382,7 +482,7 @@ export default function App() {
   if (!isHydrated) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
-        Loading saved session…
+        Loading saved lists…
       </div>
     );
   }
@@ -429,7 +529,7 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
-            <span className="hidden lg:inline">{DEFAULT_APP_SUBTITLE}</span>
+            <span className="hidden xl:inline">{DEFAULT_APP_SUBTITLE}</span>
 
             {sortState && phase === 'setup' && items.length >= 2 && !sortState.isDone && (
               <button
@@ -440,6 +540,14 @@ export default function App() {
                 Resume Sort ({getProgressPercent(sortState)}%)
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsListsOpen(true)}
+              className="rounded-full border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-500 cursor-pointer"
+            >
+              Lists ({slots.length})
+            </button>
 
             <button
               type="button"
@@ -523,6 +631,16 @@ export default function App() {
         onReapplyRuleToAll={handleReapplyRuleToAll}
         onSaveCustomPreset={handleSaveCustomPreset}
         onDeleteCustomPreset={handleDeleteCustomPreset}
+      />
+
+      <ListSwitcherModal
+        isOpen={isListsOpen}
+        slots={slots}
+        activeSlotId={activeSlotId}
+        onClose={() => setIsListsOpen(false)}
+        onSelectSlot={handleSelectSlot}
+        onCreateNewSlot={handleCreateNewSlot}
+        onDeleteSlot={handleDeleteSlot}
       />
     </div>
   );
