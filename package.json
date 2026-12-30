@@ -11,7 +11,8 @@
     "format": "biome check --write .",
     "check": "biome check .",
     "typecheck": "tsc --noEmit",
-    "health": "npm run check && npm run typecheck && npm run build"
+    "health": "npm run check && npm run typecheck && npm run build",
+    "build:singlefile": "tsc -b && vite build --config vite.singlefile.config.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -32,6 +33,7 @@
     "typescript": "~6.0.3",
     "vite": "^8.4.5",
     "vite-plugin-pwa": "^2.0.0",
+    "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
   },
   "engines": {
